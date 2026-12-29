@@ -12,6 +12,12 @@ class StandaloneViewMirror : public NavigationView {
         set_style(ui::Theme::getInstance()->bg_darker);
     }
 
+    void focus() override {
+        if (view_stack.size() > 0 && view_stack.back().view) {
+            view_stack.back().view->focus();
+        }
+    }
+
     void on_framesync() {
         if (view_stack.size() > 0 && view_stack.back().view) {
             view_stack.back().view->on_framesync();
