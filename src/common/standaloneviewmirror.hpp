@@ -17,6 +17,12 @@ class StandaloneViewMirror : public NavigationView {
             view_stack.back().view->on_framesync();
         }
     }
+
+    void on_baseband_event() {
+        if (view_stack.size() > 0 && view_stack.back().view) {
+            view_stack.back().view->on_baseband_event();
+        }
+    }
 };
 
 }  // namespace ui

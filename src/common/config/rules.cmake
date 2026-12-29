@@ -40,6 +40,14 @@ else()
   set(DADEFS ${DADEFS} -DCORTEX_USE_FPU=FALSE)
 endif()
 
+# Exclude Cortex-M4 standalone baseband SDK sources from Cortex-M0 app builds
+if(CSRC)
+  list(FILTER CSRC EXCLUDE REGEX "(^|/)common/baseband/")
+endif()
+if(CPPSRC)
+  list(FILTER CPPSRC EXCLUDE REGEX "(^|/)common/baseband/")
+endif()
+
 # Source files groups and paths
 if(USE_THUMB STREQUAL "yes")
   set(TCSRC ${TCSRC} ${CSRC})

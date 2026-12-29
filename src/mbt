@@ -1,0 +1,432 @@
+#!/usr/bin/env bash
+# Simplified native (Docker-free) build tool for mayhem-mdk standalone apps,
+# modeled after portapack-mayhem's mbt + armbin (GCC 9.2.1).
+
+set -euo pipefail
+
+SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+REPO_ROOT="$(cd "$SRC_DIR/.." && pwd -P)"
+COMMON_DIR="$SRC_DIR/common"
+MBTENV_SH="$COMMON_DIR/config/mbtenv.sh"
+
+BUILD_ROOT="$REPO_ROOT/build_mbt"
+STAGE_ROOT="$BUILD_ROOT/stage"
+OBJ_ROOT="$BUILD_ROOT/build"
+OUTPUT_PPMP="$SRC_DIR/output_ppmp"
+OUTPUT_H="$SRC_DIR/output_h"
+
+mbt_log() {
+    printf "mbt: %s\n" "$*"
+}
+
+mbt_error() {
+    printf "mbt: error: %s\n" "$*" >&2
+}
+
+mbt_die() {
+    mbt_error "$*"
+    exit 1
+}
+
+mbt_command_exists() {
+    command -v "$1" >/dev/null 2>&1
+}
+
+mbt_default_jobs() {
+    local jobs
+    jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || echo 1)"
+    printf "%s" "${jobs:-1}"
+}
+
+mbt_print_help() {
+    cat <<'EOF'
+Usage:
+  ./mbt [options]                   Build ALL standalone apps (same as './mbt all')
+  ./mbt all [options]               Build ALL standalone apps and collect outputs
+  ./mbt <app> [options]             Build ONE standalone app (e.g. './mbt wfm_rx', './mbt acube')
+  ./mbt build <app|all> [options]   Same as above
+  ./mbt list                        List all standalone apps in src/
+  ./mbt clean [app]                 Clean native build dir (one app or all)
+  ./mbt toolchain [--force-toolchain]
+                                    Download/verify ARM GNU toolchain (GCC 9.2.1) into armbin/
+  ./mbt deps                        Install Linux host dependencies (cmake, ninja, make, python3...)
+  ./mbt doctor                      Check host tools and ARM toolchain
+
+Options:
+  -j, --jobs <n>                    Parallel build jobs (default: CPU count)
+  -G, --generator <name>            CMake generator: Ninja | "Unix Makefiles" (default: auto)
+  --toolchain-dir <path>            Use custom ARM toolchain directory (default: <repo>/armbin)
+  --no-toolchain                    Skip toolchain download/version check (use existing armbin/PATH)
+  --force-toolchain                 Re-download and reinstall armbin/ toolchain
+  --clean                           Clean the target app's build dir before building
+  -v, --verbose                     Show full CMake/compiler output
+  -h, --help                        Show this help
+
+Outputs:
+  src/output_ppmp/                  Collected .ppmp apps and .ppbb baseband images
+  src/output_h/                     Collected embedded C header (.h) files
+
+Examples:
+  ./mbt wfm_rx
+  ./mbt acube --clean
+  ./mbt all -j8
+  ./mbt wfm_rx --toolchain-dir /home/totoo/portapack-mayhem/armbin
+EOF
+}
+
+mbt_list_apps() {
+    local d name
+    for d in "$SRC_DIR"/*/; do
+        [[ -f "$d/CMakeLists.txt" ]] || continue
+        grep -q 'rules\.cmake' "$d/CMakeLists.txt" || continue
+        name="$(basename "$d")"
+        printf "%s\n" "$name"
+    done | sort
+}
+
+mbt_is_valid_app() {
+    local app="$1"
+    [[ -f "$SRC_DIR/$app/CMakeLists.txt" ]] && grep -q 'rules\.cmake' "$SRC_DIR/$app/CMakeLists.txt"
+}
+
+mbt_install_deps() {
+    local sudo_cmd=()
+    if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
+        mbt_command_exists sudo || mbt_die "sudo is required to install packages."
+        sudo_cmd=(sudo)
+    fi
+
+    if mbt_command_exists apt-get; then
+        mbt_log "installing Debian/Ubuntu dependencies..."
+        "${sudo_cmd[@]}" apt-get update
+        "${sudo_cmd[@]}" apt-get install -y --no-install-recommends \
+            cmake ninja-build make python3 curl wget bzip2 tar binutils
+    elif mbt_command_exists pacman; then
+        mbt_log "installing Arch dependencies..."
+        "${sudo_cmd[@]}" pacman -Sy --needed --noconfirm \
+            cmake ninja make python curl wget bzip2 tar binutils
+    else
+        mbt_die "unsupported distro. Install manually: cmake, ninja (or make), python3, curl/wget, bzip2, tar."
+    fi
+}
+
+mbt_setup_toolchain() {
+    local no_toolchain="$1"
+    local force_toolchain="$2"
+    local toolchain_dir="$3"
+
+    export MBT_ROOT="$REPO_ROOT"
+    export MBT_TOOLCHAIN_DIR="$toolchain_dir"
+    export MBT_EXPECTED_GCC_VERSION="${MBT_EXPECTED_GCC_VERSION:-9.2.1}"
+    export MBT_FORCE_TOOLCHAIN="$force_toolchain"
+    export MBT_VERBOSE="${MBT_VERBOSE:-}"
+
+    if [[ "$no_toolchain" -eq 1 ]]; then
+        if [[ -d "$toolchain_dir/bin" ]]; then
+            case ":$PATH:" in
+                *":$toolchain_dir/bin:"*) ;;
+                *) export PATH="$toolchain_dir/bin:$PATH" ;;
+            esac
+        fi
+        mbt_command_exists arm-none-eabi-gcc || mbt_die "arm-none-eabi-gcc not found in PATH or $toolchain_dir/bin."
+        return 0
+    fi
+
+    [[ -f "$MBTENV_SH" ]] || mbt_die "missing $MBTENV_SH"
+    # shellcheck source=/dev/null
+    . "$MBTENV_SH"
+}
+
+mbt_doctor() {
+    local toolchain_dir="$1"
+    local missing=0 cmd cc ver
+
+    mbt_log "doctor report for $REPO_ROOT"
+    for cmd in cmake python3 tar bzip2; do
+        if mbt_command_exists "$cmd"; then
+            printf "  [ok] %s\n" "$cmd"
+        else
+            printf "  [missing] %s\n" "$cmd"
+            missing=1
+        fi
+    done
+
+    if mbt_command_exists ninja; then
+        printf "  [ok] ninja\n"
+    elif mbt_command_exists make; then
+        printf "  [ok] make (ninja not installed, will use Unix Makefiles)\n"
+    else
+        printf "  [missing] ninja / make\n"
+        missing=1
+    fi
+
+    if mbt_command_exists curl || mbt_command_exists wget; then
+        printf "  [ok] downloader (curl/wget)\n"
+    else
+        printf "  [missing] curl or wget\n"
+        missing=1
+    fi
+
+    cc="$toolchain_dir/bin/arm-none-eabi-gcc"
+    if [[ -x "$cc" ]]; then
+        ver="$("$cc" -dumpfullversion 2>/dev/null || "$cc" -dumpversion 2>/dev/null || true)"
+        printf "  [ok] arm-none-eabi-gcc %s (%s)\n" "$ver" "$cc"
+    elif mbt_command_exists arm-none-eabi-gcc; then
+        cc="$(command -v arm-none-eabi-gcc)"
+        ver="$("$cc" -dumpfullversion 2>/dev/null || "$cc" -dumpversion 2>/dev/null || true)"
+        printf "  [ok] arm-none-eabi-gcc %s (%s)\n" "$ver" "$cc"
+    else
+        printf "  [missing] arm-none-eabi-gcc (run ./mbt toolchain to download into %s)\n" "$toolchain_dir"
+        missing=1
+    fi
+
+    if [[ "$missing" -ne 0 ]]; then
+        mbt_error "doctor found missing prerequisites."
+        return 1
+    fi
+    mbt_log "doctor passed."
+}
+
+mbt_resolve_generator() {
+    local requested="$1"
+    if [[ -z "$requested" || "$requested" == "auto" ]]; then
+        if mbt_command_exists ninja; then
+            printf "Ninja"
+        elif mbt_command_exists make; then
+            printf "Unix Makefiles"
+        else
+            mbt_die "neither ninja nor make found in PATH."
+        fi
+        return 0
+    fi
+
+    case "$(printf "%s" "$requested" | tr '[:upper:]' '[:lower:]')" in
+        ninja) printf "Ninja" ;;
+        make|makefiles|unixmakefiles|"unix makefiles") printf "Unix Makefiles" ;;
+        *) printf "%s" "$requested" ;;
+    esac
+}
+
+# Stage an app + src/common into build_mbt/stage/<app> using hardlinks (0 extra disk,
+# real directories for CMake GLOB_RECURSE, avoids Docker root-owned build/ and common/).
+mbt_stage_app() {
+    local app="$1"
+    local src_app="$SRC_DIR/$app"
+    local stage_dir="$STAGE_ROOT/$app"
+    local entry base
+
+    rm -rf "$stage_dir"
+    mkdir -p "$stage_dir"
+
+    for entry in "$src_app"/*; do
+        [[ -e "$entry" ]] || continue
+        base="$(basename "$entry")"
+        case "$base" in
+            build|common) continue ;;
+        esac
+        cp -al "$entry" "$stage_dir/$base" 2>/dev/null || cp -a "$entry" "$stage_dir/$base"
+    done
+
+    cp -al "$COMMON_DIR" "$stage_dir/common" 2>/dev/null || cp -a "$COMMON_DIR" "$stage_dir/common"
+}
+
+mbt_build_one() {
+    local app="$1"
+    local generator="$2"
+    local jobs="$3"
+    local clean_first="$4"
+    local verbose="$5"
+
+    mbt_is_valid_app "$app" || mbt_die "unknown standalone app: '$app' (run './mbt list' to see available apps)"
+
+    local stage_dir="$STAGE_ROOT/$app"
+    local build_dir="$OBJ_ROOT/$app"
+
+    if [[ "$clean_first" -eq 1 ]]; then
+        rm -rf "$build_dir"
+    fi
+
+    mbt_stage_app "$app"
+    mkdir -p "$build_dir" "$OUTPUT_PPMP" "$OUTPUT_H"
+
+    local -a cmake_args=(
+        -S "$stage_dir"
+        -B "$build_dir"
+        -G "$generator"
+        "-DCMAKE_TOOLCHAIN_FILE=$stage_dir/common/config/arm-none-eabi-toolchain.cmake"
+    )
+    if [[ "$verbose" -eq 0 ]]; then
+        cmake_args+=(--log-level=WARNING)
+    fi
+
+    mbt_log "building $app ($generator, -j$jobs)..."
+    if [[ "$verbose" -eq 1 ]]; then
+        cmake "${cmake_args[@]}"
+        cmake --build "$build_dir" --parallel "$jobs"
+    else
+        cmake "${cmake_args[@]}" >/dev/null
+        cmake --build "$build_dir" --parallel "$jobs"
+    fi
+
+    local copied=0 f
+    shopt -s nullglob
+    for f in "$build_dir"/*.ppmp "$build_dir"/*.ppbb; do
+        cp -f "$f" "$OUTPUT_PPMP/"
+        mbt_log "  -> output_ppmp/$(basename "$f") ($(stat -c '%s' "$f") bytes)"
+        copied=1
+    done
+    for f in "$build_dir"/*.h; do
+        cp -f "$f" "$OUTPUT_H/"
+        copied=1
+    done
+    shopt -u nullglob
+
+    if [[ "$copied" -eq 0 ]]; then
+        mbt_error "warning: no .ppmp/.ppbb/.h artifacts found in $build_dir"
+    fi
+}
+
+mbt_clean() {
+    local target="${1:-}"
+    if [[ -n "$target" && "$target" != "all" ]]; then
+        mbt_log "cleaning $target..."
+        rm -rf "$STAGE_ROOT/$target" "$OBJ_ROOT/$target"
+    else
+        mbt_log "cleaning $BUILD_ROOT..."
+        rm -rf "$BUILD_ROOT"
+    fi
+}
+
+main() {
+    local cmd=""
+    local target=""
+    local jobs=""
+    local generator="auto"
+    local toolchain_dir="${MBT_TOOLCHAIN_DIR:-$REPO_ROOT/armbin}"
+    local no_toolchain=0
+    local force_toolchain=0
+    local clean_first=0
+    local verbose=0
+
+    while [[ "$#" -gt 0 ]]; do
+        case "$1" in
+            -h|--help)
+                mbt_print_help
+                exit 0
+                ;;
+            -j|--jobs)
+                [[ "$#" -ge 2 ]] || mbt_die "$1 requires a number"
+                jobs="$2"
+                shift 2
+                ;;
+            -j*)
+                jobs="${1#-j}"
+                shift
+                ;;
+            -G|--generator)
+                [[ "$#" -ge 2 ]] || mbt_die "$1 requires a generator name"
+                generator="$2"
+                shift 2
+                ;;
+            --toolchain-dir)
+                [[ "$#" -ge 2 ]] || mbt_die "$1 requires a path"
+                toolchain_dir="$2"
+                shift 2
+                ;;
+            --toolchain-dir=*)
+                toolchain_dir="${1#--toolchain-dir=}"
+                shift
+                ;;
+            --no-toolchain)
+                no_toolchain=1
+                shift
+                ;;
+            --force-toolchain)
+                force_toolchain=1
+                shift
+                ;;
+            --clean)
+                clean_first=1
+                shift
+                ;;
+            -v|--verbose)
+                verbose=1
+                export MBT_VERBOSE=1
+                shift
+                ;;
+            -*)
+                mbt_die "unknown option: $1 (use --help)"
+                ;;
+            *)
+                if [[ -z "$cmd" ]]; then
+                    cmd="$1"
+                elif [[ -z "$target" ]]; then
+                    target="$1"
+                else
+                    mbt_die "unexpected argument: $1"
+                fi
+                shift
+                ;;
+        esac
+    done
+
+    if [[ -z "$jobs" ]]; then
+        jobs="$(mbt_default_jobs)"
+    fi
+    [[ "$jobs" =~ ^[0-9]+$ && "$jobs" -gt 0 ]] || mbt_die "invalid job count: $jobs"
+
+    case "${cmd:-all}" in
+        list)
+            mbt_list_apps
+            exit 0
+            ;;
+        deps)
+            mbt_install_deps
+            exit 0
+            ;;
+        doctor)
+            mbt_doctor "$toolchain_dir"
+            exit $?
+            ;;
+        toolchain)
+            mbt_setup_toolchain 0 "$force_toolchain" "$toolchain_dir"
+            mbt_log "toolchain ready at $toolchain_dir"
+            exit 0
+            ;;
+        clean)
+            mbt_clean "$target"
+            exit 0
+            ;;
+        build)
+            target="${target:-all}"
+            ;;
+        all)
+            target="all"
+            ;;
+        *)
+            target="$cmd"
+            ;;
+    esac
+
+    mbt_setup_toolchain "$no_toolchain" "$force_toolchain" "$toolchain_dir"
+    generator="$(mbt_resolve_generator "$generator")"
+
+    if [[ "$target" == "all" ]]; then
+        local -a apps=()
+        mapfile -t apps < <(mbt_list_apps)
+        local total="${#apps[@]}" idx=0 app
+        mbt_log "building all $total standalone apps..."
+        for app in "${apps[@]}"; do
+            idx=$((idx + 1))
+            printf "\n=== [%d/%d] %s ===\n" "$idx" "$total" "$app"
+            mbt_build_one "$app" "$generator" "$jobs" "$clean_first" "$verbose"
+        done
+        mbt_log "all $total apps built! Outputs collected in:"
+        mbt_log "  $OUTPUT_PPMP"
+        mbt_log "  $OUTPUT_H"
+    else
+        mbt_build_one "$target" "$generator" "$jobs" "$clean_first" "$verbose"
+    fi
+}
+
+main "$@"

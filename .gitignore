@@ -2,3 +2,5 @@
 .vscode
 output_ppmp
 output_h
+armbin/
+build_mbt/
