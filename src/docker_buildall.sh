@@ -56,6 +56,12 @@ while IFS= read -r -d '' build_script; do
             cp build/*.ppmp "$OUTPUT_PPMP/"
             echo "  -> .ppmp files copied to output_ppmp/"
         fi
+
+        # Copy .ppbb baseband images if they exist
+        if compgen -G "build/*.ppbb" > /dev/null; then
+            cp build/*.ppbb "$OUTPUT_PPMP/"
+            echo "  -> .ppbb files copied to output_ppmp/"
+        fi
         
         # Copy .h files if they exist
         if compgen -G "build/*.h" > /dev/null; then

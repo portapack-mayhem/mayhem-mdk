@@ -184,6 +184,7 @@ class View : public Widget {
 
     virtual std::string title() const;
     virtual void on_framesync() {};
+    virtual void on_baseband_event() {};
 
    protected:
     std::vector<Widget*> children_{};

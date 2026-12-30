@@ -4,10 +4,12 @@ ui::StandaloneViewMirror* standaloneViewMirror = nullptr;
 ui::Context* context = nullptr;
 const standalone_application_api_t* _api;
 
-// event 1 == frame sync. called each 1/60th of second, so 6 = 100ms
+// event bit 0 == frame sync (60 Hz), event bit 1 == standalone baseband IPC signal
 extern "C" void on_event(const uint32_t& events) {
-    if (events & 1) {
-        if (standaloneViewMirror)
+    if (standaloneViewMirror) {
+        if (events & STANDALONE_EVENT_BASEBAND)
+            standaloneViewMirror->on_baseband_event();
+        if (events & STANDALONE_EVENT_FRAME_SYNC)
             standaloneViewMirror->on_framesync();
     }
 }
@@ -137,10 +139,10 @@ extern "C" void free(void* p) {
 }
 
 // redirect std lib memory allocations (sprintf, etc.)
-extern "C" void* __wrap__malloc_r(size_t size) {
+extern "C" void* __wrap__malloc_r(void*, size_t size) {
     return _api->malloc(size);
 }
-extern "C" void __wrap__free_r(void* p) {
+extern "C" void __wrap__free_r(void*, void* p) {
     _api->free(p);
 }
 
