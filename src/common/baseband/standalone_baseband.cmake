@@ -20,7 +20,7 @@ set(STANDALONE_BASEBAND_DSP_DIR "${_STANDALONE_BASEBAND_SDK_DIR}/dsp")
 set(STANDALONE_BASEBAND_COMMON_DIR "${_STANDALONE_BASEBAND_SDK_DIR}/m4_common")
 
 function(add_standalone_baseband target_name)
-    cmake_parse_arguments(SB "" "OUTPUT;FLASH_SIZE;RAM_SIZE" "SOURCES;INCLUDES;DEFINES" ${ARGN})
+    cmake_parse_arguments(SB "" "OUTPUT;FLASH_SIZE;RAM_SIZE" "SOURCES;INCLUDES;DEFINES;LIBS" ${ARGN})
 
     if(NOT SB_OUTPUT)
         set(SB_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${target_name}.ppbb")
@@ -154,6 +154,10 @@ function(add_standalone_baseband target_name)
         "-Wl,--defsym=STANDALONE_BB_RAM_LEN=${SB_RAM_SIZE}"
         "-Wl,-Map=${CMAKE_CURRENT_BINARY_DIR}/${target_name}.map"
     )
+
+    if(SB_LIBS)
+        target_link_libraries(${_elf} PRIVATE ${SB_LIBS})
+    endif()
 
     find_program(_objcopy_bin NAMES "${CMAKE_OBJCOPY}" arm-none-eabi-objcopy REQUIRED)
     add_custom_command(

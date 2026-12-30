@@ -2,14 +2,13 @@
     Copyright (C) 2024 Bernd Herzog
     Copyright (C) 2026 PortaPack Mayhem Contributors
 
-    Linker script for v5+ standalone apps that load a custom M4 baseband (.ppbb).
-    Budget: 32 KiB (leaves 56 KiB at the bottom of Bank 1 for M4 baseband RAM on HackRF One;
-    HackRF Pro provides an extra 32 KiB headroom).
+    Linker script for v5+ standalone apps (up to 128 KiB M0 image; runtime loader
+    enforces exact HackRF One 88 KiB / HackRF Pro 128 KiB Bank 1 + M4 RAM fit).
 */
 
 MEMORY
 {
-    ram : org = 0xADB10000, len = 32k   /* DO NOT CHANGE the address. We make the image relocateable on load. It needs to be 0xADB10000 */
+    ram : org = 0xADB10000, len = 128k   /* DO NOT CHANGE the address. We make the image relocateable on load. It needs to be 0xADB10000 */
 }
 
 __ram_start__           = ORIGIN(ram);

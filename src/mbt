@@ -78,7 +78,7 @@ mbt_list_apps() {
     local d name
     for d in "$SRC_DIR"/*/; do
         [[ -f "$d/CMakeLists.txt" ]] || continue
-        grep -q 'rules\.cmake' "$d/CMakeLists.txt" || continue
+        grep -qE 'rules\.cmake|mdk_standalone_app\.cmake' "$d/CMakeLists.txt" || continue
         name="$(basename "$d")"
         printf "%s\n" "$name"
     done | sort
@@ -86,7 +86,7 @@ mbt_list_apps() {
 
 mbt_is_valid_app() {
     local app="$1"
-    [[ -f "$SRC_DIR/$app/CMakeLists.txt" ]] && grep -q 'rules\.cmake' "$SRC_DIR/$app/CMakeLists.txt"
+    [[ -f "$SRC_DIR/$app/CMakeLists.txt" ]] && grep -qE 'rules\.cmake|mdk_standalone_app\.cmake' "$SRC_DIR/$app/CMakeLists.txt"
 }
 
 mbt_install_deps() {
