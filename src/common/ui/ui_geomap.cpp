@@ -702,7 +702,7 @@ void GeoMap::draw_marker(Painter& painter, const ui::Point itemPoint, const uint
         painter.fill_rectangle({itemPoint - Point(16, 1), {32, 2}}, color);
         painter.fill_rectangle({itemPoint - Point(1, 16), {2, 32}}, color);
         tagOffset = 16;
-    } else if (angle_ < 360) {
+    } else if (itemAngle < 360) {
         draw_bearing(itemPoint, itemAngle, 10, color, painter);
         tagOffset = 10;
     } else {
@@ -716,9 +716,15 @@ void GeoMap::draw_marker(Painter& painter, const ui::Point itemPoint, const uint
     }
 }
 
+bool GeoMap::is_valid_lat_lon(float lat, float lon) {
+    return !std::isnan(lat) && !std::isnan(lon) &&
+           lat >= -90.0f && lat <= 90.0f &&
+           lon >= -180.0f && lon <= 180.0f;
+}
+
 void GeoMap::draw_mypos(Painter& painter) {
-    if ((my_pos.lat < INVALID_LAT_LON) && (my_pos.lon < INVALID_LAT_LON))
-        draw_marker_item(painter, my_pos, Color::yellow());
+    if (is_valid_lat_lon(my_pos.lat, my_pos.lon))
+        draw_marker_item(painter, my_pos, Color::yellow(), Color::yellow(), Color::black());
 }
 
 void GeoMap::clear_markers() {
@@ -753,6 +759,8 @@ MapMarkerStored GeoMap::store_marker(GeoMarker& marker) {
 }
 
 void GeoMap::update_my_position(float lat, float lon, int32_t altitude) {
+    if (!is_valid_lat_lon(lat, lon))
+        return;
     bool is_changed = (my_pos.lat != lat) || (my_pos.lon != lon);
     my_pos.lat = lat;
     my_pos.lon = lon;
@@ -798,6 +806,7 @@ void GeoMapView::update_position(float lat, float lon, uint16_t angle, int32_t a
     lon_ = lon;
     altitude_ = altitude;
     speed_ = speed;
+    angle_ = angle;
 
     geopos.set_report_change(false);
     geopos.set_lat(lat_);

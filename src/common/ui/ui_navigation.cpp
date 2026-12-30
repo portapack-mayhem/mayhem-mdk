@@ -48,8 +48,8 @@ void NavigationView::update_view() {
     auto top_view = top.view.get();
 
     add_child(top_view);
-    auto newSize = (is_top()) ? Size{size().width(), size().height() - 16} : size();  // if top(), then there is the info bar at the bottom, so leave space for it
-    top_view->set_parent_rect({{0, 0}, newSize});
+    // Standalone apps have no bottom info bar, so always use the full NavigationView height.
+    top_view->set_parent_rect({{0, 0}, size()});
     top_view->focus();
     set_dirty();
 

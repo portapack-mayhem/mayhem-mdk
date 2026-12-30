@@ -292,6 +292,9 @@ class GeoMap : public Widget {
     bool map_file_opened() { return map_opened; }
     void set_hide_center_marker(bool hide) { hide_center_marker_ = hide; }
     bool hide_center_marker() { return hide_center_marker_; }
+    void set_my_pos_tag(const std::string& tag) { my_pos.tag = tag; }
+
+    static bool is_valid_lat_lon(float lat, float lon);
 
     static const int NumMarkerListElements = 30;
     void clear_markers();
@@ -397,6 +400,9 @@ class GeoMapView : public View {
     void clear_markers();
     MapMarkerStored store_marker(GeoMarker& marker);
     void update_tag(const std::string tag);
+    void set_hide_center_marker(bool hide) { geomap.set_hide_center_marker(hide); }
+    void set_my_pos_tag(const std::string& tag) { geomap.set_my_pos_tag(tag); }
+    void set_map_rect(const Rect r) { geomap.set_parent_rect(r); }
 
    private:
     NavigationView& nav_;
